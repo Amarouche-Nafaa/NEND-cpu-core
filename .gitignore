@@ -1,1 +1,5 @@
-/mynotes.md
+build/
+*.vvp
+*.vcd
+architecture.png
+mynotes.md
