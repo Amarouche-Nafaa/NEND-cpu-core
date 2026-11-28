@@ -1,0 +1,20 @@
+DESIGN   = alu
+
+PKG      = src/cpu_sv_package.sv
+RTL      = src/$(DESIGN).sv
+TB       = tests/$(DESIGN)_tb.sv
+BUILD    = build
+OUT      = $(BUILD)/$(DESIGN)_sim.vvp
+
+.PHONY: all sim clean
+
+all: sim
+
+sim:
+	mkdir -p $(BUILD)
+	iverilog -g2012 -Wall -o $(OUT) $(PKG) $(RTL) $(TB)
+	vvp $(OUT)
+
+
+
+# make -f makefile/Makefile.iverilog DESIGN=design1

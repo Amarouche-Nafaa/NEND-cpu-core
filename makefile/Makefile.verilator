@@ -1,0 +1,32 @@
+DESIGN   = alu
+
+PKG      = src/cpu_sv_package.sv
+RTL      = src/$(DESIGN).sv
+TB       = tests/$(DESIGN)_tb.sv
+BUILD    = build/$(DESIGN)_obj
+SIM_BIN  = $(BUILD)/$(DESIGN)_sim
+
+.PHONY: all lint sim clean
+
+all: lint sim
+
+# 1. Strict static hardware check on RTL only
+lint:
+	verilator --lint-only -Wall --top-module $(DESIGN) $(PKG) $(RTL)
+
+# 2. Compile & run self-checking testbench (no waveform generation)
+sim:
+	verilator --binary --timing -Wall -Wno-fatal --top-module $(DESIGN)_tb \
+		$(PKG) $(RTL) $(TB) --Mdir $(BUILD) -o $(DESIGN)_sim
+	./$(SIM_BIN)
+
+
+
+# Run both lint and simulation:
+# make -f makefile/Makefile.verilator
+
+# Run only the strict RTL lint check:
+# make -f makefile/Makefile.verilator lint
+
+# Run only the simulation (or override DESIGN):
+# make -f makefile/Makefile.verilator sim DESIGN=design1
