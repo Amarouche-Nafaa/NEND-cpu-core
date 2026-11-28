@@ -1,4 +1,5 @@
 `timescale 1ns/1ps
+import cpu_sv_package::*;
 
 module lau (
     input  logic        mem_re_i,          // Master Read Enable from Control Unit (1-bit)
@@ -37,32 +38,27 @@ module lau (
         raw_misaligned = 1'b0;
 
         unique case (f3_i)
-            // lb (Load Byte - Signed) - never misaligned
-            3'b000: begin
+            F3_LB: begin
                 aligned_data_o = { {24{s2_byte_sign}}, s2_byte };
                 raw_misaligned = 1'b0;
             end
 
-            // lh (Load Halfword - Signed) - misaligned if bit 0 is 1
-            3'b001: begin
+            F3_LH: begin
                 aligned_data_o = { {16{s2_hw_sign}}, s2_hw };
                 raw_misaligned = adrs_0_i;
             end
 
-            // lw (Load Word) - bypasses shifter muxes; misaligned if bit 1 or 0 is 1
-            3'b010: begin
+            F3_LW: begin
                 aligned_data_o = mem_data_i;
                 raw_misaligned = adrs_1_i | adrs_0_i;
             end
 
-            // lbu (Load Byte - Unsigned) - never misaligned
-            3'b100: begin
+            F3_LBU: begin
                 aligned_data_o = { 24'b0, s2_byte };
                 raw_misaligned = 1'b0;
             end
 
-            // lhu (Load Halfword - Unsigned) - misaligned if bit 0 is 1
-            3'b101: begin
+            F3_LHU: begin
                 aligned_data_o = { 16'b0, s2_hw };
                 raw_misaligned = adrs_0_i;
             end
