@@ -1,13 +1,19 @@
 `timescale 1ns/1ps
 
 module NEND_top #(
-    parameter int          IMEM_DEPTH = 1024,
-    parameter int          DMEM_DEPTH = 1024,
-    parameter logic [31:0] RESET_ADDR = 32'h0000_0000,
-    parameter string       INIT_FILE  = "firmware.hex"
+    parameter int          IMEM_DEPTH  = 1024,
+    parameter int          DMEM_DEPTH  = 1024,
+    parameter logic [31:0] RESET_ADDR  = 32'h0000_0000,
+    parameter logic [31:0] RESET_MTVEC = 32'h0000_0000,
+    parameter logic [31:0] HART_ID     = 32'h0000_0000,
+    parameter string       INIT_FILE   = "firmware.hex"
 )(
-    input logic clk_i,
-    input logic rst_ni
+    input  logic clk_i,
+    input  logic rst_ni,
+    input  logic irq_soft_i,
+    input  logic irq_timer_i,
+    input  logic irq_ext_i,
+    output logic ebreak_o
 );
 
     logic [31:0] core_pc_to_imem;
@@ -20,7 +26,9 @@ module NEND_top #(
     logic [31:0] dmem_rdata_to_core;
 
     NEND_cpu_core #(
-        .RESET_ADDR (RESET_ADDR)
+        .RESET_ADDR  (RESET_ADDR),
+        .RESET_MTVEC (RESET_MTVEC),
+        .HART_ID     (HART_ID)
     ) u_cpu_core (
         .clk_i        (clk_i),
         .rst_ni       (rst_ni),
@@ -30,7 +38,11 @@ module NEND_top #(
         .dmem_we_o    (core_dmem_we),
         .dmem_addr_o  (core_dmem_addr),
         .dmem_wdata_o (core_dmem_wdata),
-        .dmem_rdata_i (dmem_rdata_to_core)
+        .dmem_rdata_i (dmem_rdata_to_core),
+        .irq_soft_i   (irq_soft_i),
+        .irq_timer_i  (irq_timer_i),
+        .irq_ext_i    (irq_ext_i),
+        .ebreak_o     (ebreak_o)
     );
 
     instr_mem_wrapper #(

@@ -12,6 +12,7 @@ module decoder
     output logic [4:0]  rs1_o,
     output logic [4:0]  rs2_o,
     output logic [6:0]  f7_o,
+    output logic [11:0] csr_addr_o,
 
     // Immediate Generation Output
     output logic [31:0] imm_o
@@ -19,13 +20,14 @@ module decoder
 
     // --- 1. The Wire Stripper ---
     opcode_e op;
-    assign op    = opcode_e'(instr_i[6:0]);
-    assign op_o  = op;
-    assign rd_o  = instr_i[11:7];
-    assign f3_o  = instr_i[14:12];
-    assign rs1_o = instr_i[19:15];
-    assign rs2_o = instr_i[24:20];
-    assign f7_o  = instr_i[31:25];
+    assign op         = opcode_e'(instr_i[6:0]);
+    assign op_o       = op;
+    assign rd_o       = instr_i[11:7];
+    assign f3_o       = instr_i[14:12];
+    assign rs1_o      = instr_i[19:15];
+    assign rs2_o      = instr_i[24:20];
+    assign f7_o       = instr_i[31:25];
+    assign csr_addr_o = instr_i[31:20];
 
     // --- Icarus Bug Fix: Pre-slice signals outside always_comb ---
     logic        i31;

@@ -3,3 +3,4 @@ build/
 *.vcd
 architecture.png
 mynotes.md
+src/modules.txt
