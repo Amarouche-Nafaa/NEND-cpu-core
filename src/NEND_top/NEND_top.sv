@@ -6,7 +6,7 @@ module NEND_top #(
     parameter logic [31:0] RESET_ADDR  = 32'h0000_0000,
     parameter logic [31:0] RESET_MTVEC = 32'h0000_0000,
     parameter logic [31:0] HART_ID     = 32'h0000_0000,
-    parameter string       INIT_FILE   = "firmware.hex"
+    parameter              INIT_FILE   = "firmware.hex"
 )(
     input  logic clk_i,
     input  logic rst_ni,

@@ -2,7 +2,7 @@
 
 module instr_mem_wrapper #(
     parameter int    DEPTH     = 1024,
-    parameter string INIT_FILE = "firmware.hex"
+    parameter        INIT_FILE = "firmware.hex"
 )(
     // =========================================================================
     // CPU-Facing Interface

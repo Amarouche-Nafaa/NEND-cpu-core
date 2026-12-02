@@ -11,7 +11,8 @@ module data_mem_behavioral #(
     output logic [31:0] rd_o        // Read Data
 );
 
-    localparam logic [29:0] MAX_WORDS = DEPTH;
+    localparam int          ADDR_W    = $clog2(DEPTH);
+    localparam logic [31:0] MAX_WORDS = DEPTH;
 
     // The physical word-addressed memory array
     logic [31:0] memory_array [0:DEPTH-1];
@@ -28,21 +29,27 @@ module data_mem_behavioral #(
     end
 
     // =========================================================================
-    // Word Alignment & Asynchronous Read
+    // Word Alignment, Bounds Check & Asynchronous Read
     // =========================================================================
-    wire [29:0] word_addr = addr_i[31:2];
+    logic [29:0]       word_addr;
+    logic [ADDR_W-1:0] mem_idx;
+    logic              in_bounds;
 
-    assign rd_o = (word_addr < MAX_WORDS) ? memory_array[word_addr] : 32'h0000_0000;
+    assign word_addr = addr_i[31:2];
+    assign mem_idx   = word_addr[ADDR_W-1:0];
+    assign in_bounds = ({2'b00, word_addr} < MAX_WORDS);
+
+    assign rd_o = in_bounds ? memory_array[mem_idx] : 32'h0000_0000;
 
     // =========================================================================
     // Synchronous Write with Byte Enables
     // =========================================================================
     always_ff @(posedge clk_i) begin
-        if (word_addr < MAX_WORDS) begin
-            if (we_i[0]) memory_array[word_addr][7:0]   <= wd_i[7:0];
-            if (we_i[1]) memory_array[word_addr][15:8]  <= wd_i[15:8];
-            if (we_i[2]) memory_array[word_addr][23:16] <= wd_i[23:16];
-            if (we_i[3]) memory_array[word_addr][31:24] <= wd_i[31:24];
+        if (in_bounds) begin
+            if (we_i[0]) memory_array[mem_idx][7:0]   <= wd_i[7:0];
+            if (we_i[1]) memory_array[mem_idx][15:8]  <= wd_i[15:8];
+            if (we_i[2]) memory_array[mem_idx][23:16] <= wd_i[23:16];
+            if (we_i[3]) memory_array[mem_idx][31:24] <= wd_i[31:24];
         end
     end
 
