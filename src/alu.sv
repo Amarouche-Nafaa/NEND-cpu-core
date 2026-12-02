@@ -8,7 +8,7 @@ module alu
     input  logic [WIDTH-1:0] src1_i,
     input  logic [WIDTH-1:0] src2_i,
     input  alu_op_e          alu_op_i,
-    
+
     output logic [WIDTH-1:0] res_o,
     output logic             z_o,
     output logic             s_o,
@@ -16,33 +16,40 @@ module alu
     output logic             carry_o
 );
 
-    // 5-bit wire for the shift amount
+    // 5-bit shift amount
     logic [4:0] shamt;
     assign shamt = src2_i[4:0];
 
     // =========================================================================
     // 1. SHARED ADDER / SUBTRACTOR (Handles ADD, SUB, SLT, SLTU)
     // =========================================================================
-    logic is_sub;
-    assign is_sub = (alu_op_i == ALU_SUB)  || 
-                    (alu_op_i == ALU_SLT)  || 
-                    (alu_op_i == ALU_SLTU);
-
+    logic             is_sub;
     logic [WIDTH-1:0] operand_b;
     logic [WIDTH:0]   arith_res;
+    logic [WIDTH-1:0] arith_trunc;
+    logic             raw_carry;
+    logic             sign_src1;
+    logic             sign_b;
+    logic             sign_res;
+    logic             ovfl_flag;
+    logic             slt_bit;
+    logic             sltu_bit;
 
-    assign operand_b = is_sub ? ~src2_i : src2_i;
-    assign arith_res = {1'b0, src1_i} + {1'b0, operand_b} + {{WIDTH{1'b0}}, is_sub};
+    assign is_sub = (alu_op_i == ALU_SUB) ||
+                    (alu_op_i == ALU_SLT) ||
+                    (alu_op_i == ALU_SLTU);
 
-    wire [WIDTH-1:0] arith_trunc = arith_res[WIDTH-1:0];
-    wire             raw_carry   = arith_res[WIDTH];
-    wire             sign_src1   = src1_i[WIDTH-1];
-    wire             sign_b      = operand_b[WIDTH-1];
-    wire             sign_res    = arith_res[WIDTH-1];
+    assign operand_b   = is_sub ? ~src2_i : src2_i;
+    assign arith_res   = {1'b0, src1_i} + {1'b0, operand_b} + {{WIDTH{1'b0}}, is_sub};
+    assign arith_trunc = arith_res[WIDTH-1:0];
+    assign raw_carry   = arith_res[WIDTH];
+    assign sign_src1   = src1_i[WIDTH-1];
+    assign sign_b      = operand_b[WIDTH-1];
+    assign sign_res    = arith_res[WIDTH-1];
 
-    wire ovfl_flag = (sign_src1 == sign_b) && (sign_res != sign_src1);
-    wire slt_bit   = sign_res ^ ovfl_flag;
-    wire sltu_bit  = ~raw_carry;
+    assign ovfl_flag   = (sign_src1 == sign_b) && (sign_res != sign_src1);
+    assign slt_bit     = sign_res ^ ovfl_flag;
+    assign sltu_bit    = ~raw_carry;
 
     // =========================================================================
     // 2. SINGLE SHARED BARREL SHIFTER (Handles SLL, SRL, SRA)
@@ -51,7 +58,8 @@ module alu
     assign is_left  = (alu_op_i == ALU_SLL);
     assign is_arith = (alu_op_i == ALU_SRA);
 
-    // Bit-reverse input for left shifts (wires only, zero gate cost)
+    // Conditionally bit-reverse input for left shifts (WIDTH 2:1 muxes;
+    // smaller than instantiating a second full barrel shifter)
     logic [WIDTH-1:0] shift_in;
     genvar i;
     generate
@@ -60,13 +68,16 @@ module alu
         end
     endgenerate
 
-    // Single signed/unsigned right barrel shifter
+    // Single signed/unsigned right barrel shifter (slice avoids WIDTH'() cast quirk in Icarus)
     logic signed [WIDTH:0] shift_ext;
+    logic signed [WIDTH:0] shift_shifted;
     logic [WIDTH-1:0]      shift_raw;
-    assign shift_ext = {(is_arith & sign_src1), shift_in};
-    assign shift_raw = WIDTH'($unsigned(shift_ext >>> shamt));
 
-    // Reverse output back if it was a left shift
+    assign shift_ext     = {(is_arith & sign_src1), shift_in};
+    assign shift_shifted = shift_ext >>> shamt;
+    assign shift_raw     = shift_shifted[WIDTH-1:0];
+
+    // Conditionally reverse output back for left shifts
     logic [WIDTH-1:0] shift_res;
     generate
         for (i = 0; i < WIDTH; i++) begin : gen_rev_out
@@ -75,7 +86,7 @@ module alu
     endgenerate
 
     // =========================================================================
-    // 3. OUTPUT MUX & FAST FLAGS
+    // 3. OUTPUT MUX & FLAGS
     // =========================================================================
     always_comb begin
         res_o   = '0;
@@ -100,27 +111,11 @@ module alu
             default:  res_o = src2_i;
         endcase
 
-        // Fast zero check: bypasses adder carry chain on SUB/BEQ/BNE
-        z_o = is_sub ? (src1_i == src2_i) : (res_o == '0);
+        // Fast zero check bypasses adder carry chain on SUB/BEQ/BNE,
+        // while keeping full res_o == '0 evaluation for all other ops (including SLT/SLTU)
+        z_o = (alu_op_i == ALU_SUB) ? (src1_i == src2_i) : (res_o == '0);
     end
 
     assign s_o = res_o[WIDTH-1];
 
 endmodule
-
-
-// =============================================================================
-    // alu parameters
-//        ALU_ADD  = 4'd0,
-//        ALU_SUB  = 4'd1,
-//        ALU_SLL  = 4'd2,
-//        ALU_SLT  = 4'd3,  
-//        ALU_SLTU = 4'd4,  
-//        ALU_XOR  = 4'd5,
-//        ALU_SRL  = 4'd6,
-//        ALU_SRA  = 4'd7,
-//        ALU_OR   = 4'd8,
-//        ALU_AND  = 4'd9
-// =============================================================================
-
-

@@ -1,9 +1,13 @@
 `timescale 1ns/1ps
-import cpu_sv_package::*;
 
-module bcu (
+module bcu
+    import cpu_sv_package::*;
+(
     input  logic [2:0] f3_i,
-    input  logic [3:0] flags_i,          // Unpacked inside as {Z, S, O, C}
+    input  logic       z_i,
+    input  logic       s_i,
+    input  logic       ovfl_i,
+    input  logic       carry_i,
     input  logic       is_cond_branch_i, // 1 if the instruction is a conditional branch
     input  logic       is_jal_i,
     input  logic       is_jalr_i,
@@ -11,12 +15,7 @@ module bcu (
     output pc_src_e    pc_src_o          // PC_PLUS_4, PC_TARGET, PC_ALU
 );
 
-    // Internal wires
-    logic z, s, o, c;
     logic take_branch;
-
-    // Unpack the flags bus for readability
-    assign {z, s, o, c} = flags_i;
 
     // =========================================================================
     // 1. Evaluate Conditional Branch Logic (The Comparator Cloud)
@@ -26,12 +25,12 @@ module bcu (
 
         if (is_cond_branch_i) begin
             unique case (f3_i)
-                F3_BEQ:  take_branch = (z == 1'b1);
-                F3_BNE:  take_branch = (z == 1'b0);
-                F3_BLT:  take_branch = (s != o);
-                F3_BGE:  take_branch = (s == o);
-                F3_BLTU: take_branch = (c == 1'b0);
-                F3_BGEU: take_branch = (c == 1'b1);
+                F3_BEQ:  take_branch = z_i;
+                F3_BNE:  take_branch = ~z_i;
+                F3_BLT:  take_branch = (s_i != ovfl_i);
+                F3_BGE:  take_branch = (s_i == ovfl_i);
+                F3_BLTU: take_branch = ~carry_i;
+                F3_BGEU: take_branch = carry_i;
                 default: take_branch = 1'b0;
             endcase
         end

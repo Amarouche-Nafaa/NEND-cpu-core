@@ -1,6 +1,8 @@
-import cpu_sv_package::*;
+`timescale 1ns/1ps
 
-module alu_in_muxes #(
+module alu_in_muxes
+    import cpu_sv_package::*;
+#(
     parameter int WIDTH = 32
 )(
     // Data Inputs
@@ -30,7 +32,7 @@ module alu_in_muxes #(
 
     // --- Mux B: 2-to-1 Selection ---
     // Synthesizes to the same 2-to-1 mux as unique case (no unused 1-bit select states)
-    // and propagates X on unknown s2_sel_i instead of masking bugs with default '0, so that we can catch them in simulation.
+    // and propagates X on unknown s2_sel_i instead of masking bugs with default '0.
     assign alu_b_o = (s2_sel_i == OP_B_IMM) ? imm_i : rs2_val_i;
 
 endmodule

@@ -1,7 +1,8 @@
 `timescale 1ns/1ps
-import cpu_sv_package::*;
 
-module sau (
+module sau
+    import cpu_sv_package::*;
+(
     input  logic        mem_we_i,           // Master Write Enable from Control Unit (1-bit)
     input  logic [31:0] rs2_val_i,          // Raw data to store
     input  logic        adrs_1_i,           // ALU result bit 1
@@ -10,18 +11,19 @@ module sau (
 
     output logic [31:0] wdata_o,            // Replicated data
     output logic [3:0]  strobe_o,           // 4-bit Write Strobe for the memory
-    output logic        store_misaligned_o  // 1 if store address is misaligned
+    output logic        store_misaligned_o  // 1 if store address is misaligned (mcause = 6)
 );
 
-    logic [3:0] raw_strobe;     // 4-bit Write Strobe before gating with mem_we_i
-    logic       raw_misaligned; // 1-bit flag for misaligned stores
+    logic [3:0]  raw_strobe;     // 4-bit Write Strobe before gating with mem_we_i
+    logic        raw_misaligned; // 1-bit flag for misaligned stores
+    logic [7:0]  rs2_byte;
+    logic [15:0] rs2_hw;
 
-    // --- Icarus Bug Fix: Extract physical data slices ---
-    wire [7:0]  rs2_byte = rs2_val_i[7:0];
-    wire [15:0] rs2_hw   = rs2_val_i[15:0];
+    // --- Icarus Bug Fix: Extract physical data slices outside always_comb ---
+    assign rs2_byte = rs2_val_i[7:0];
+    assign rs2_hw   = rs2_val_i[15:0];
 
     always_comb begin
-        // Default assignments to prevent inferred latches
         wdata_o        = rs2_val_i;
         raw_strobe     = 4'b0000;
         raw_misaligned = 1'b0;
@@ -30,7 +32,6 @@ module sau (
             F3_SB: begin
                 wdata_o        = {4{rs2_byte}};
                 raw_strobe     = 4'b0001 << {adrs_1_i, adrs_0_i};
-                raw_misaligned = 1'b0;
             end
 
             F3_SH: begin
@@ -46,9 +47,7 @@ module sau (
             end
 
             default: begin
-                wdata_o        = rs2_val_i;
-                raw_strobe     = 4'b0000;
-                raw_misaligned = 1'b0;
+                // Retain safe defaults
             end
         endcase
     end

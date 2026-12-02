@@ -1,7 +1,8 @@
 `timescale 1ns/1ps
-import cpu_sv_package::*;
 
-module lau (
+module lau
+    import cpu_sv_package::*;
+(
     input  logic        mem_re_i,          // Master Read Enable from Control Unit (1-bit)
     input  logic [31:0] mem_data_i,        // Raw 32-bit word from Data Memory
     input  logic        adrs_1_i,          // ALU result bit 1
@@ -12,39 +13,34 @@ module lau (
     output logic        load_misaligned_o  // 1 if load address is misaligned (mcause = 4)
 );
 
-    // Internal wires matching your schematic nodes
-    logic [31:0] stage1_mux_out;
-    logic [31:0] stage2_mux_out;
+    logic [15:0] halfword_sel;
+    logic [7:0]  byte_sel;
+    logic        hw_sign;
+    logic        byte_sign;
     logic        raw_misaligned;
 
     // =========================================================================
-    // 1. DATA PATH: The Cascaded Right-Shift Multiplexers
+    // 1. DATA PATH: Narrowed Halfword & Byte Selection Muxes
     // =========================================================================
-    assign stage1_mux_out = adrs_1_i ? (mem_data_i >> 16) : mem_data_i;
-    assign stage2_mux_out = adrs_0_i ? (stage1_mux_out >> 8) : stage1_mux_out;
-
-    // --- Icarus Bug Fix: Extract physical data slices and sign bits ---
-    wire [7:0]  s2_byte      = stage2_mux_out[7:0];
-    wire        s2_byte_sign = stage2_mux_out[7];
-    wire [15:0] s2_hw        = stage2_mux_out[15:0];
-    wire        s2_hw_sign   = stage2_mux_out[15];
+    assign halfword_sel = adrs_1_i ? mem_data_i[31:16] : mem_data_i[15:0];
+    assign byte_sel     = adrs_0_i ? halfword_sel[15:8] : halfword_sel[7:0];
+    assign hw_sign      = halfword_sel[15];
+    assign byte_sign    = byte_sel[7];
 
     // =========================================================================
-    // 2. MASK UNIT, SIGN EXTENSION (SE) & ALIGNMENT CHECK
+    // 2. SIGN/ZERO EXTENSION & ALIGNMENT CHECK
     // =========================================================================
     always_comb begin
-        // Hardware defaults to prevent inferred latches
         aligned_data_o = '0;
         raw_misaligned = 1'b0;
 
         unique case (f3_i)
             F3_LB: begin
-                aligned_data_o = { {24{s2_byte_sign}}, s2_byte };
-                raw_misaligned = 1'b0;
+                aligned_data_o = { {24{byte_sign}}, byte_sel };
             end
 
             F3_LH: begin
-                aligned_data_o = { {16{s2_hw_sign}}, s2_hw };
+                aligned_data_o = { {16{hw_sign}}, halfword_sel };
                 raw_misaligned = adrs_0_i;
             end
 
@@ -54,18 +50,16 @@ module lau (
             end
 
             F3_LBU: begin
-                aligned_data_o = { 24'b0, s2_byte };
-                raw_misaligned = 1'b0;
+                aligned_data_o = { 24'b0, byte_sel };
             end
 
             F3_LHU: begin
-                aligned_data_o = { 16'b0, s2_hw };
+                aligned_data_o = { 16'b0, halfword_sel };
                 raw_misaligned = adrs_0_i;
             end
 
             default: begin
-                aligned_data_o = '0;
-                raw_misaligned = 1'b0;
+                // Retain safe zero defaults
             end
         endcase
     end

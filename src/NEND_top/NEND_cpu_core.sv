@@ -1,6 +1,10 @@
-import cpu_sv_package::*;
+`timescale 1ns/1ps
 
-module NEND_cpu_core (
+module NEND_cpu_core
+    import cpu_sv_package::*;
+#(
+    parameter logic [31:0] RESET_ADDR = 32'h0000_0000
+)(
     input  logic        clk_i,
     input  logic        rst_ni,
 
@@ -11,8 +15,9 @@ module NEND_cpu_core (
     input  logic [31:0] instr_i,
 
     // =========================================================================
-    // Data Memory Interface (OUT to Wrapper)
+    // Data Memory / MMIO Interface (OUT to Wrapper / Address Decoder)
     // =========================================================================
+    output logic        dmem_re_o,
     output logic [3:0]  dmem_we_o,
     output logic [31:0] dmem_addr_o,
     output logic [31:0] dmem_wdata_o,
@@ -23,37 +28,45 @@ module NEND_cpu_core (
     // INTERNAL BUSES & WIRES
     // =========================================================================
     logic [31:0] pc_curr, pc_next, pc_plus_4;
-    assign pc_o = pc_curr; 
+    assign pc_o = pc_curr;
 
-    logic [6:0]  op;
+    // Decoded Instruction Fields
+    opcode_e     op;
     logic [4:0]  rd, rs1, rs2;
     logic [2:0]  f3;
     logic [6:0]  f7;
     logic [31:0] imm;
-    
-    // Fixed Widths
-    logic [2:0]  imm_src;
-    logic [1:0]  s1_sel, pc_src; 
-    logic        is_br, is_jal, is_jalr, s2_sel, mem_re, rf_we, master_mem_we;
-    
-    // Package Enums
+
+    // Control Signals (Strongly-Typed Package Enums)
+    sel_alu_a_e  s1_sel;
+    sel_alu_b_e  s2_sel;
     alu_op_e     alu_op;
-    wb_sel_e     d2r; 
+    wb_sel_e     d2r;
+    pc_src_e     pc_src;
+    logic        is_br, is_jal, is_jalr;
+    logic        mem_re, master_mem_we;
+    logic        rf_we, rf_we_gated;
 
     // Datapath
     logic [31:0] rs1_val, rs2_val, rf_wd;
     logic [31:0] alu_a, alu_b, alu_res;
     logic        z_flag, s_flag, ov_flag, carry_flag;
-    logic [3:0]  flags;
 
-    // Memory Alignment
+    // Memory Alignment & Trap-Ready Exception Flags
     logic [31:0] aligned_wdata, lau_res;
     logic        adrs_1, adrs_0;
+    logic        illegal_instr;
+    logic        instr_misaligned;
+    logic        load_misaligned;
+    logic        store_misaligned;
+    logic        trap_pending;
 
     // =========================================================================
     // 0. THE CLOCK EDGE (PC Register Update)
     // =========================================================================
-    pc_reg u_pc_reg (
+    pc_reg #(
+        .RESET_ADDR (RESET_ADDR)
+    ) u_pc_reg (
         .clk_i   (clk_i),
         .rst_ni  (rst_ni),
         .pc_d_i  (pc_next),
@@ -64,8 +77,8 @@ module NEND_cpu_core (
     // 1. FETCH (Instruction Tier)
     // =========================================================================
     pc_plus_4 u_pc_plus_4 (
-        .pc_curr_i       (pc_curr),
-        .pc_plus_4_o     (pc_plus_4)
+        .pc_curr_i   (pc_curr),
+        .pc_plus_4_o (pc_plus_4)
     );
 
     // =========================================================================
@@ -89,22 +102,25 @@ module NEND_cpu_core (
         .is_cond_branch_o (is_br),
         .is_jal_o         (is_jal),
         .is_jalr_o        (is_jalr),
-        .imm_src_o        (imm_src),
         .alu_src1_ctrl_o  (s1_sel),
         .alu_src2_ctrl_o  (s2_sel),
         .alu_ctrl_o       (alu_op),
         .datamem_re_o     (mem_re),
         .datamem_we_o     (master_mem_we),
-        .dataMem2Reg_o    (d2r), 
-        .regfile_we_o     (rf_we)
+        .dataMem2Reg_o    (d2r),
+        .regfile_we_o     (rf_we),
+        .illegal_instr_o  (illegal_instr)
     );
 
     // =========================================================================
-    // 3. REGISTER FILE READ (The Blue Wires)
+    // 3. REGISTER FILE READ & FAULT-GATED WRITE
     // =========================================================================
+    assign trap_pending = illegal_instr | instr_misaligned | load_misaligned | store_misaligned;
+    assign rf_we_gated  = rf_we & ~trap_pending;
+
     reg_file u_reg_file (
         .clk_i   (clk_i),
-        .we_i    (rf_we),
+        .we_i    (rf_we_gated),
         .rs1_i   (rs1),
         .rs2_i   (rs2),
         .rd_i    (rd),
@@ -138,34 +154,38 @@ module NEND_cpu_core (
         .carry_o   (carry_flag)
     );
 
-    assign flags = {z_flag, s_flag, ov_flag, carry_flag};
-
     // =========================================================================
     // 5. DATA MEMORY TIER (Memory Sub-system)
     // =========================================================================
-    assign adrs_1 = alu_res[1];
-    assign adrs_0 = alu_res[0];
+    assign adrs_1      = alu_res[1];
+    assign adrs_0      = alu_res[0];
     assign dmem_addr_o = alu_res;
 
     sau u_sau (
-        .mem_we_i  (master_mem_we),
-        .rs2_val_i (rs2_val),
-        .adrs_1_i  (adrs_1),
-        .adrs_0_i  (adrs_0),
-        .f3_i      (f3),
-        .wdata_o   (aligned_wdata),
-        .strobe_o  (dmem_we_o) 
+        .mem_we_i           (master_mem_we),
+        .rs2_val_i          (rs2_val),
+        .adrs_1_i           (adrs_1),
+        .adrs_0_i           (adrs_0),
+        .f3_i               (f3),
+        .wdata_o            (aligned_wdata),
+        .strobe_o           (dmem_we_o),
+        .store_misaligned_o (store_misaligned)
     );
-    
+
     assign dmem_wdata_o = aligned_wdata;
 
     lau u_lau (
-        .mem_data_i     (dmem_rdata_i),
-        .adrs_1_i       (adrs_1),
-        .adrs_0_i       (adrs_0),
-        .funct3_i       (f3),
-        .aligned_data_o (lau_res)
+        .mem_re_i          (mem_re),
+        .mem_data_i        (dmem_rdata_i),
+        .adrs_1_i          (adrs_1),
+        .adrs_0_i          (adrs_0),
+        .f3_i              (f3),
+        .aligned_data_o    (lau_res),
+        .load_misaligned_o (load_misaligned)
     );
+
+    // Suppress external read enable on misaligned loads (protects MMIO read side effects)
+    assign dmem_re_o = mem_re & ~load_misaligned;
 
     // =========================================================================
     // 6. WRITE-BACK SELECTION (Yellow Box)
@@ -183,7 +203,10 @@ module NEND_cpu_core (
     // =========================================================================
     bcu u_bcu (
         .f3_i             (f3),
-        .flags_i          (flags),
+        .z_i              (z_flag),
+        .s_i              (s_flag),
+        .ovfl_i           (ov_flag),
+        .carry_i          (carry_flag),
         .is_cond_branch_i (is_br),
         .is_jal_i         (is_jal),
         .is_jalr_i        (is_jalr),
@@ -191,12 +214,13 @@ module NEND_cpu_core (
     );
 
     next_pc_logic u_next_pc_logic (
-        .pc_curr_i   (pc_curr),
-        .pc_plus_4_i (pc_plus_4),
-        .imm_i       (imm),
-        .alu_res_i   (alu_res),
-        .pc_src_i    (pc_src),
-        .pc_next_o   (pc_next)
+        .pc_curr_i          (pc_curr),
+        .pc_plus_4_i        (pc_plus_4),
+        .imm_i              (imm),
+        .alu_res_i          (alu_res),
+        .pc_src_i           (pc_src),
+        .pc_next_o          (pc_next),
+        .instr_misaligned_o (instr_misaligned)
     );
 
 endmodule

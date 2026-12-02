@@ -1,0 +1,783 @@
+import cpu_sv_package::*;
+
+module alu_in_muxes #(
+    parameter int WIDTH = 32
+)(
+    // Data Inputs
+    input  logic [WIDTH-1:0] pc_curr_i,
+    input  logic [WIDTH-1:0] rs1_val_i,
+    input  logic [WIDTH-1:0] rs2_val_i,
+    input  logic [WIDTH-1:0] imm_i,
+
+    // Control Inputs (Using strongly-typed Enums)
+    input  sel_alu_a_e       s1_sel_i,
+    input  sel_alu_b_e       s2_sel_i,
+
+    // Data Outputs
+    output logic [WIDTH-1:0] alu_a_o,
+    output logic [WIDTH-1:0] alu_b_o
+);
+
+    // --- Mux A: 3-to-1 Selection ---
+    always_comb begin
+        unique case (s1_sel_i)
+            OP_A_PC:   alu_a_o = pc_curr_i;
+            OP_A_RS1:  alu_a_o = rs1_val_i;
+            OP_A_ZERO: alu_a_o = '0;
+            default:   alu_a_o = '0;
+        endcase
+    end
+
+    // --- Mux B: 2-to-1 Selection ---
+    // Synthesizes to the same 2-to-1 mux as unique case (no unused 1-bit select states)
+    // and propagates X on unknown s2_sel_i instead of masking bugs with default '0, so that we can catch them in simulation.
+    assign alu_b_o = (s2_sel_i == OP_B_IMM) ? imm_i : rs2_val_i;
+
+endmodule
+
+// =============================================================================
+// ALU Input Multiplexer Case Mapping (RV32I)
+// =============================================================================
+// Mux A (s1_sel_i -> alu_a_o):
+//   - OP_A_PC   (pc_curr_i) : AUIPC (computes PC + imm)
+//   - OP_A_RS1  (rs1_val_i) : R-type (ADD, SUB, AND, OR, XOR, SLL, SRL, SRA, SLT, SLTU)
+//                             I-type ALU (ADDI, ANDI, ORI, XORI, SLLI, SRLI, SRAI, SLTI, SLTIU)
+//                             Loads (LB, LH, LW, LBU, LHU) — base addr + offset
+//                             Stores (SB, SH, SW) — base addr + offset
+//                             Branches (BEQ, BNE, BLT, BGE, BLTU, BGEU) — rs1 vs rs2 flags
+//                             JALR — target addr (rs1 + imm)
+//   - OP_A_ZERO (32'h0)     : LUI (passes imm through ALU as 0 + imm)
+//   - default   (32'h0)     : Unused select code (2'b11) / safety default
+//
+// Mux B (s2_sel_i -> alu_b_o):
+//   - OP_B_RS2  (rs2_val_i) : R-type ALU instructions
+//                             Branches (BEQ, BNE, BLT, BGE, BLTU, BGEU)
+//   - OP_B_IMM  (imm_i)     : I-type ALU instructions
+//                             Loads (LB, LH, LW, LBU, LHU)
+//                             Stores (SB, SH, SW)
+//                             U-type (LUI, AUIPC)
+//                             JALR
+// =============================================================================
+
+
+
+
+
+
+
+
+
+
+
+////////////////////////////////////////////////////////
+
+`timescale 1ns/1ps
+
+module alu
+    import cpu_sv_package::*;
+#(
+    parameter int WIDTH = 32
+)(
+    input  logic [WIDTH-1:0] src1_i,
+    input  logic [WIDTH-1:0] src2_i,
+    input  alu_op_e          alu_op_i,
+    
+    output logic [WIDTH-1:0] res_o,
+    output logic             z_o,
+    output logic             s_o,
+    output logic             ovfl_o,
+    output logic             carry_o
+);
+
+    // 5-bit wire for the shift amount
+    logic [4:0] shamt;
+    assign shamt = src2_i[4:0];
+
+    // =========================================================================
+    // 1. SHARED ADDER / SUBTRACTOR (Handles ADD, SUB, SLT, SLTU)
+    // =========================================================================
+    logic is_sub;
+    assign is_sub = (alu_op_i == ALU_SUB)  || 
+                    (alu_op_i == ALU_SLT)  || 
+                    (alu_op_i == ALU_SLTU);
+
+    logic [WIDTH-1:0] operand_b;
+    logic [WIDTH:0]   arith_res;
+
+    assign operand_b = is_sub ? ~src2_i : src2_i;
+    assign arith_res = {1'b0, src1_i} + {1'b0, operand_b} + {{WIDTH{1'b0}}, is_sub};
+
+    wire [WIDTH-1:0] arith_trunc = arith_res[WIDTH-1:0];
+    wire             raw_carry   = arith_res[WIDTH];
+    wire             sign_src1   = src1_i[WIDTH-1];
+    wire             sign_b      = operand_b[WIDTH-1];
+    wire             sign_res    = arith_res[WIDTH-1];
+
+    wire ovfl_flag = (sign_src1 == sign_b) && (sign_res != sign_src1);
+    wire slt_bit   = sign_res ^ ovfl_flag;
+    wire sltu_bit  = ~raw_carry;
+
+    // =========================================================================
+    // 2. SINGLE SHARED BARREL SHIFTER (Handles SLL, SRL, SRA)
+    // =========================================================================
+    logic is_left, is_arith;
+    assign is_left  = (alu_op_i == ALU_SLL);
+    assign is_arith = (alu_op_i == ALU_SRA);
+
+    // Bit-reverse input for left shifts (wires only, zero gate cost)
+    logic [WIDTH-1:0] shift_in;
+    genvar i;
+    generate
+        for (i = 0; i < WIDTH; i++) begin : gen_rev_in
+            assign shift_in[i] = is_left ? src1_i[WIDTH - 1 - i] : src1_i[i];
+        end
+    endgenerate
+
+    // Single signed/unsigned right barrel shifter
+    logic signed [WIDTH:0] shift_ext;
+    logic [WIDTH-1:0]      shift_raw;
+    assign shift_ext = {(is_arith & sign_src1), shift_in};
+    assign shift_raw = WIDTH'($unsigned(shift_ext >>> shamt));
+
+    // Reverse output back if it was a left shift
+    logic [WIDTH-1:0] shift_res;
+    generate
+        for (i = 0; i < WIDTH; i++) begin : gen_rev_out
+            assign shift_res[i] = is_left ? shift_raw[WIDTH - 1 - i] : shift_raw[i];
+        end
+    endgenerate
+
+    // =========================================================================
+    // 3. OUTPUT MUX & FAST FLAGS
+    // =========================================================================
+    always_comb begin
+        res_o   = '0;
+        carry_o = 1'b0;
+        ovfl_o  = 1'b0;
+
+        case (alu_op_i)
+            ALU_ADD,
+            ALU_SUB: begin
+                res_o   = arith_trunc;
+                carry_o = raw_carry;
+                ovfl_o  = ovfl_flag;
+            end
+            ALU_SLT:  res_o = {{(WIDTH-1){1'b0}}, slt_bit};
+            ALU_SLTU: res_o = {{(WIDTH-1){1'b0}}, sltu_bit};
+            ALU_SLL,
+            ALU_SRL,
+            ALU_SRA:  res_o = shift_res;
+            ALU_XOR:  res_o = src1_i ^ src2_i;
+            ALU_OR:   res_o = src1_i | src2_i;
+            ALU_AND:  res_o = src1_i & src2_i;
+            default:  res_o = src2_i;
+        endcase
+
+        // Fast zero check: bypasses adder carry chain on SUB/BEQ/BNE
+        z_o = is_sub ? (src1_i == src2_i) : (res_o == '0);
+    end
+
+    assign s_o = res_o[WIDTH-1];
+
+endmodule
+
+
+// =============================================================================
+    // alu parameters
+//        ALU_ADD  = 4'd0,
+//        ALU_SUB  = 4'd1,
+//        ALU_SLL  = 4'd2,
+//        ALU_SLT  = 4'd3,  
+//        ALU_SLTU = 4'd4,  
+//        ALU_XOR  = 4'd5,
+//        ALU_SRL  = 4'd6,
+//        ALU_SRA  = 4'd7,
+//        ALU_OR   = 4'd8,
+//        ALU_AND  = 4'd9
+// =============================================================================
+
+
+/////////////////////////////////////////////////////////////////////////////////
+
+
+`timescale 1ns/1ps
+import cpu_sv_package::*;
+
+module bcu (
+    input  logic [2:0] f3_i,
+    input  logic [3:0] flags_i,          // Unpacked inside as {Z, S, O, C}
+    input  logic       is_cond_branch_i, // 1 if the instruction is a conditional branch
+    input  logic       is_jal_i,
+    input  logic       is_jalr_i,
+
+    output pc_src_e    pc_src_o          // PC_PLUS_4, PC_TARGET, PC_ALU
+);
+
+    // Internal wires
+    logic z, s, o, c;
+    logic take_branch;
+
+    // Unpack the flags bus for readability
+    assign {z, s, o, c} = flags_i;
+
+    // =========================================================================
+    // 1. Evaluate Conditional Branch Logic (The Comparator Cloud)
+    // =========================================================================
+    always_comb begin
+        take_branch = 1'b0;
+
+        if (is_cond_branch_i) begin
+            unique case (f3_i)
+                F3_BEQ:  take_branch = (z == 1'b1);
+                F3_BNE:  take_branch = (z == 1'b0);
+                F3_BLT:  take_branch = (s != o);
+                F3_BGE:  take_branch = (s == o);
+                F3_BLTU: take_branch = (c == 1'b0);
+                F3_BGEU: take_branch = (c == 1'b1);
+                default: take_branch = 1'b0;
+            endcase
+        end
+    end
+
+    // =========================================================================
+    // 2. Priority Encoder Logic (The Multiplexer Chain)
+    // =========================================================================
+    always_comb begin
+        if (is_jalr_i) begin
+            pc_src_o = PC_ALU;
+        end else if (is_jal_i || take_branch) begin
+            pc_src_o = PC_TARGET;
+        end else begin
+            pc_src_o = PC_PLUS_4;
+        end
+    end
+
+endmodule
+
+
+
+
+
+///////////////////////////////////////////////////////////
+
+
+
+`timescale 1ns/1ps
+
+import cpu_sv_package::*;
+
+module ctrl (
+    input  opcode_e    opcode_i,
+    input  logic [2:0] funct3_i,
+    input  logic [6:0] funct7_i,
+
+    output logic       is_cond_branch_o, // Used in bcu
+    output logic       is_jal_o,
+    output logic       is_jalr_o,
+    output sel_alu_a_e alu_src1_ctrl_o,  // OP_A_PC, OP_A_RS1, OP_A_ZERO
+    output sel_alu_b_e alu_src2_ctrl_o,  // OP_B_RS2, OP_B_IMM
+    output alu_op_e    alu_ctrl_o,       // ALU_ADD, ALU_SUB, etc.
+    output logic       datamem_re_o,
+    output logic       datamem_we_o,
+    output wb_sel_e    dataMem2Reg_o,    // SEL_ALU, SEL_LAU, SEL_PC4
+    output logic       regfile_we_o
+);
+
+    always_comb begin
+        // --- Hardware Defaults (Safe NOP State) ---
+        is_cond_branch_o = 1'b0;
+        is_jal_o         = 1'b0;
+        is_jalr_o        = 1'b0;
+        alu_src1_ctrl_o  = OP_A_RS1;
+        alu_src2_ctrl_o  = OP_B_RS2;
+        alu_ctrl_o       = ALU_ADD;
+        datamem_re_o     = 1'b0;
+        datamem_we_o     = 1'b0;
+        dataMem2Reg_o    = SEL_ALU;
+        regfile_we_o     = 1'b0;
+
+        // --- Instruction Decoding Logic ---
+        unique case (opcode_i)
+            OPCODE_R_TYPE: begin
+                regfile_we_o = 1'b1;
+                unique case (funct3_i)
+                    3'b000: alu_ctrl_o = (funct7_i == 7'b0100000) ? ALU_SUB : ALU_ADD;
+                    3'b001: alu_ctrl_o = ALU_SLL;
+                    3'b010: alu_ctrl_o = ALU_SLT;
+                    3'b011: alu_ctrl_o = ALU_SLTU;
+                    3'b100: alu_ctrl_o = ALU_XOR;
+                    3'b101: alu_ctrl_o = (funct7_i == 7'b0100000) ? ALU_SRA : ALU_SRL;
+                    3'b110: alu_ctrl_o = ALU_OR;
+                    3'b111: alu_ctrl_o = ALU_AND;
+                endcase
+            end
+
+            OPCODE_I_TYPE_ALU: begin
+                regfile_we_o    = 1'b1;
+                alu_src2_ctrl_o = OP_B_IMM;
+                unique case (funct3_i)
+                    3'b000: alu_ctrl_o = ALU_ADD;  // ADDI
+                    3'b001: alu_ctrl_o = ALU_SLL;  // SLLI
+                    3'b010: alu_ctrl_o = ALU_SLT;  // SLTI
+                    3'b011: alu_ctrl_o = ALU_SLTU; // SLTIU
+                    3'b100: alu_ctrl_o = ALU_XOR;  // XORI
+                    3'b101: alu_ctrl_o = (funct7_i == 7'b0100000) ? ALU_SRA : ALU_SRL; // SRAI : SRLI
+                    3'b110: alu_ctrl_o = ALU_OR;   // ORI
+                    3'b111: alu_ctrl_o = ALU_AND;  // ANDI
+                endcase
+            end
+
+            OPCODE_I_TYPE_LOAD: begin
+                regfile_we_o    = 1'b1;
+                alu_src2_ctrl_o = OP_B_IMM;
+                datamem_re_o    = 1'b1;
+                dataMem2Reg_o   = SEL_LAU;
+            end
+
+            OPCODE_S_TYPE: begin
+                alu_src2_ctrl_o = OP_B_IMM;
+                datamem_we_o    = 1'b1;
+            end
+
+            OPCODE_B_TYPE: begin
+                is_cond_branch_o = 1'b1;
+                alu_ctrl_o       = ALU_SUB;
+            end
+
+            OPCODE_U_TYPE_LUI: begin
+                regfile_we_o    = 1'b1;
+                alu_src1_ctrl_o = OP_A_ZERO;
+                alu_src2_ctrl_o = OP_B_IMM;
+            end
+
+            OPCODE_U_TYPE_AUIPC: begin
+                regfile_we_o    = 1'b1;
+                alu_src1_ctrl_o = OP_A_PC;
+                alu_src2_ctrl_o = OP_B_IMM;
+            end
+
+            OPCODE_I_TYPE_JALR: begin
+                is_jalr_o       = 1'b1;
+                regfile_we_o    = 1'b1;
+                alu_src1_ctrl_o = OP_A_RS1;
+                alu_src2_ctrl_o = OP_B_IMM;
+                alu_ctrl_o      = ALU_ADD;
+                dataMem2Reg_o   = SEL_PC4;
+            end
+
+            OPCODE_J_TYPE: begin
+                is_jal_o      = 1'b1;
+                regfile_we_o  = 1'b1;
+                dataMem2Reg_o = SEL_PC4;
+            end
+
+            default: begin
+                // Retain safe NOP defaults
+            end
+        endcase
+    end
+
+endmodule
+
+
+
+//////////////////////////////////////////////////////
+
+
+`timescale 1ns/1ps
+
+import cpu_sv_package::*;
+
+
+module decoder (
+    input  logic [31:0] instr_i,
+
+    // Wire Stripper Outputs
+    output opcode_e     op_o,
+    output logic [4:0]  rd_o,
+    output logic [2:0]  f3_o,
+    output logic [4:0]  rs1_o,
+    output logic [4:0]  rs2_o,
+    output logic [6:0]  f7_o,
+    
+    // Immediate Generation Output
+    output logic [31:0] imm_o
+);
+
+    // --- 1. The Wire Stripper ---
+    assign op_o  = opcode_e'(instr_i[6:0]); 
+    assign rd_o  = instr_i[11:7];
+    assign f3_o  = instr_i[14:12];
+    assign rs1_o = instr_i[19:15];
+    assign rs2_o = instr_i[24:20];
+    assign f7_o  = instr_i[31:25];
+
+    // --- Icarus Bug Fix: Pre-slice wires to enforce strict boundaries ---
+    wire        i31     = instr_i[31];
+    wire [11:0] i31_20  = instr_i[31:20];
+    wire [6:0]  i31_25  = instr_i[31:25];
+    wire [4:0]  i11_7   = instr_i[11:7];
+    wire        i7      = instr_i[7];
+    wire [5:0]  i30_25  = instr_i[30:25];
+    wire [3:0]  i11_8   = instr_i[11:8];
+    wire [19:0] i31_12  = instr_i[31:12];
+    wire [7:0]  i19_12  = instr_i[19:12];
+    wire        i20     = instr_i[20];
+    wire [9:0]  i30_21  = instr_i[30:21];
+
+    // --- 2. Immediate Generation ---
+    always_comb begin
+        // Default to zero to prevent synthesis latches
+        imm_o = '0;
+
+        case (op_o)
+            OPCODE_R_TYPE: begin
+                imm_o = '0;
+            end
+            // 20 bit sign extension 12 bit signed immediate 
+            OPCODE_I_TYPE_ALU, OPCODE_I_TYPE_LOAD, OPCODE_I_TYPE_JALR: begin
+                imm_o = { {20{i31}}, i31_20 };
+            end
+            // 20 bit sign extension + 5 lower bits of immediate are in rs2 field, 7 upper bits are in rd field 
+            OPCODE_S_TYPE: begin
+                imm_o = { {20{i31}}, i31_25, i11_7 };
+            end
+            // 19 bit sign extension + 12 bit immediate + 1 bit zero extension
+            OPCODE_B_TYPE: begin
+                imm_o = { {19{i31}}, i31, i7, i30_25, i11_8, 1'b0 };
+            end
+            // 20 bit upper immediate + 12 bit zero extension
+            OPCODE_U_TYPE_LUI, OPCODE_U_TYPE_AUIPC: begin
+                imm_o = { i31_12, 12'b0 };
+            end
+            // 11 bit sign extension + 20 immeidiate bits + 1 bit zero extension
+            OPCODE_J_TYPE: begin
+                imm_o = { {11{i31}}, i31, i19_12, i20, i30_21, 1'b0 };
+            end
+
+            default: begin
+                imm_o = '0;
+            end
+        endcase
+    end
+
+endmodule
+
+
+// =============================================================================
+ //  RISC-V Base Opcodes [6:0] ---
+       //  OPCODE_R_TYPE       = 7'h33,  // 0110011 (add, sub, etc.)
+       //  OPCODE_I_TYPE_ALU   = 7'h13,  // 0010011 (addi, slli, etc.)
+       //  OPCODE_I_TYPE_LOAD  = 7'h03,  // 0000011 (lw, lh, lb)
+       //  OPCODE_I_TYPE_JALR  = 7'h67,  // 1100111 (jalr)
+       //  OPCODE_S_TYPE       = 7'h23,  // 0100011 (sw, sh, sb)
+       //  OPCODE_B_TYPE       = 7'h63,  // 1100011 (beq, bne, etc.)
+       //  OPCODE_U_TYPE_LUI   = 7'h37,  // 0110111 (lui)
+       //  OPCODE_U_TYPE_AUIPC = 7'h17,  // 0010111 (auipc)
+       //  OPCODE_J_TYPE       = 7'h6F   // 1101111 (jal)
+// =============================================================================
+
+
+
+
+
+
+///////////////////////////////////////////////////////////////
+
+
+`timescale 1ns/1ps
+import cpu_sv_package::*;
+
+module lau (
+    input  logic        mem_re_i,          // Master Read Enable from Control Unit (1-bit)
+    input  logic [31:0] mem_data_i,        // Raw 32-bit word from Data Memory
+    input  logic        adrs_1_i,          // ALU result bit 1
+    input  logic        adrs_0_i,          // ALU result bit 0
+    input  logic [2:0]  f3_i,              // funct3 to decode lb/lh/lw/lbu/lhu
+
+    output logic [31:0] aligned_data_o,    // Aligned & sign/zero-extended load data
+    output logic        load_misaligned_o  // 1 if load address is misaligned (mcause = 4)
+);
+
+    // Internal wires matching your schematic nodes
+    logic [31:0] stage1_mux_out;
+    logic [31:0] stage2_mux_out;
+    logic        raw_misaligned;
+
+    // =========================================================================
+    // 1. DATA PATH: The Cascaded Right-Shift Multiplexers
+    // =========================================================================
+    assign stage1_mux_out = adrs_1_i ? (mem_data_i >> 16) : mem_data_i;
+    assign stage2_mux_out = adrs_0_i ? (stage1_mux_out >> 8) : stage1_mux_out;
+
+    // --- Icarus Bug Fix: Extract physical data slices and sign bits ---
+    wire [7:0]  s2_byte      = stage2_mux_out[7:0];
+    wire        s2_byte_sign = stage2_mux_out[7];
+    wire [15:0] s2_hw        = stage2_mux_out[15:0];
+    wire        s2_hw_sign   = stage2_mux_out[15];
+
+    // =========================================================================
+    // 2. MASK UNIT, SIGN EXTENSION (SE) & ALIGNMENT CHECK
+    // =========================================================================
+    always_comb begin
+        // Hardware defaults to prevent inferred latches
+        aligned_data_o = '0;
+        raw_misaligned = 1'b0;
+
+        unique case (f3_i)
+            F3_LB: begin
+                aligned_data_o = { {24{s2_byte_sign}}, s2_byte };
+                raw_misaligned = 1'b0;
+            end
+
+            F3_LH: begin
+                aligned_data_o = { {16{s2_hw_sign}}, s2_hw };
+                raw_misaligned = adrs_0_i;
+            end
+
+            F3_LW: begin
+                aligned_data_o = mem_data_i;
+                raw_misaligned = adrs_1_i | adrs_0_i;
+            end
+
+            F3_LBU: begin
+                aligned_data_o = { 24'b0, s2_byte };
+                raw_misaligned = 1'b0;
+            end
+
+            F3_LHU: begin
+                aligned_data_o = { 16'b0, s2_hw };
+                raw_misaligned = adrs_0_i;
+            end
+
+            default: begin
+                aligned_data_o = '0;
+                raw_misaligned = 1'b0;
+            end
+        endcase
+    end
+
+    // Gate exception flag with mem_re_i so non-load instructions never fault
+    assign load_misaligned_o = mem_re_i & raw_misaligned;
+
+endmodule
+
+
+
+
+////////////////////////////////////////////////////////
+
+`timescale 1ns/1ps
+import cpu_sv_package::*;
+
+module next_pc_logic (
+    input  logic [31:0] pc_curr_i,   // Current PC value
+    input  logic [31:0] pc_plus_4_i, // PC + 4
+    input  logic [31:0] imm_i,       // Immediate value
+    input  logic [31:0] alu_res_i,   // ALU result
+    input  pc_src_e     pc_src_i,    // PC source selection
+
+    output logic [31:0] pc_next_o
+);
+
+    // Internal wires
+    logic [31:0] branch_target;
+    logic [31:0] jalr_target;
+
+    // --- Internal Hardware: Branch Target Adder ---
+    assign branch_target = pc_curr_i + imm_i;
+
+    // --- Internal Hardware: JALR LSB Masking ---
+    assign jalr_target = alu_res_i & 32'hFFFFFFFE;
+
+    // --- 3:1 Mux Selection Logic ---
+    always_comb begin
+        unique case (pc_src_i)
+            PC_ALU:    pc_next_o = jalr_target;   // Jump to ALU result with LSB cleared (JALR)
+            PC_TARGET: pc_next_o = branch_target; // Jump to branch/JAL target
+            PC_PLUS_4: pc_next_o = pc_plus_4_i;   // Fall through to PC + 4
+            default:   pc_next_o = pc_plus_4_i;   // Safe fallthrough
+        endcase
+    end
+
+endmodule
+
+/////////////////////////////////////////////////////////
+
+module pc_plus_4 (
+    input  logic [31:0] pc_curr_i,
+    output logic [31:0] pc_plus_4_o
+);
+
+    // Hardware: A dedicated 32-bit adder constantly computing the next sequential address
+    assign pc_plus_4_o = pc_curr_i + 32'd4;
+
+endmodule
+
+////////////////////////////////////////////
+
+`timescale 1ns/1ps
+
+module pc_reg #(
+    parameter logic [31:0] RESET_ADDR = 32'h0000_0000 // Default reset address for the PC
+)(
+    input  logic        clk_i,
+    input  logic        rst_ni, // Active-low reset
+    input  logic [31:0] pc_d_i, // D-input (from next_pc_logic)
+    
+    output logic [31:0] pc_q_o  // Q-output (Current PC)
+);
+
+    // always_ff is used strictly for sequential, clocked logic
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+        if (!rst_ni) begin
+            pc_q_o <= RESET_ADDR; // Reset PC to boot address
+        end else begin
+            pc_q_o <= pc_d_i;     // Non-blocking assignment
+        end
+    end
+
+endmodule
+
+
+////////////////////////////////////////////////////////
+
+`timescale 1ns/1ps
+
+module reg_file (
+    input  logic        clk_i,
+    input  logic        we_i,       // ONLY a Write Enable
+    input  logic [4:0]  rs1_i,
+    input  logic [4:0]  rs2_i,
+    input  logic [4:0]  rd_i,
+    input  logic [31:0] wd_i,
+
+    output logic [31:0] rd1_o,
+    output logic [31:0] rd2_o
+);
+
+    logic [31:0] registers [31:0];
+
+    // =========================================================================
+    // 1. Continuous, Mux-Based Reads (No Read Enable)
+    // =========================================================================
+    // The moment rs1_i or rs2_i changes, the output updates instantly.
+    assign rd1_o = (rs1_i == 5'd0) ? 32'h00000000 : registers[rs1_i];
+    assign rd2_o = (rs2_i == 5'd0) ? 32'h00000000 : registers[rs2_i];
+
+    // =========================================================================
+    // 2. Synchronous, Clocked Writes (Uses we_i)
+    // =========================================================================
+    always_ff @(posedge clk_i) begin
+        if (we_i && (rd_i != 5'd0)) begin
+            registers[rd_i] <= wd_i;
+        end
+    end
+
+endmodule
+
+
+///////////////////////////////////////////////
+
+`timescale 1ns/1ps
+
+import osoc_pkg::*;
+
+module rf_wb_mux #(parameter int WIDTH = 32) (
+    input  logic [WIDTH-1:0] alu_res_i,
+    input  logic [WIDTH-1:0] lau_res_i,
+    input  logic [WIDTH-1:0] pc_plus_4_i,
+    input  wb_sel_e     d2r_sel_i,
+    output logic [WIDTH-1:0] rf_wd_o
+);
+    always_comb begin
+        unique case (d2r_sel_i)
+            SEL_ALU: rf_wd_o = alu_res_i;
+            SEL_LAU: rf_wd_o = lau_res_i;
+            SEL_PC4: rf_wd_o = pc_plus_4_i;
+            default: rf_wd_o = '0;
+        endcase
+    end
+endmodule
+
+
+// =============================================================================
+// Module: rf_wb_mux
+// Description:
+//   Write-back multiplexer for the Register File write data port (rf_wd_o).
+//   Selects the source data to be written into the destination register (rd)
+//   based on the control signal d2r_sel_i:
+//     - 2'b00 : ALU result (alu_res_i) — R-type, I-type, LUI, AUIPC
+//     - 2'b01 : Load data (lau_res_i)  — Load instructions (LB, LH, LW, etc.)
+//     - 2'b10 : PC + 4 (pc_plus_4_i)   — Jump return address (JAL, JALR)
+//     - 2'b11 : 32'h0                  —  In simulation, default catches 2'b11 and any X or Z,
+//                                         but inhardware, it only applies to 2'b11.
+// =============================================================================
+
+
+
+//////////////////////////////////////////////////
+
+
+`timescale 1ns/1ps
+import cpu_sv_package::*;
+
+module sau (
+    input  logic        mem_we_i,           // Master Write Enable from Control Unit (1-bit)
+    input  logic [31:0] rs2_val_i,          // Raw data to store
+    input  logic        adrs_1_i,           // ALU result bit 1
+    input  logic        adrs_0_i,           // ALU result bit 0
+    input  logic [2:0]  f3_i,               // funct3 to decode sb/sh/sw
+
+    output logic [31:0] wdata_o,            // Replicated data
+    output logic [3:0]  strobe_o,           // 4-bit Write Strobe for the memory
+    output logic        store_misaligned_o  // 1 if store address is misaligned
+);
+
+    logic [3:0] raw_strobe;     // 4-bit Write Strobe before gating with mem_we_i
+    logic       raw_misaligned; // 1-bit flag for misaligned stores
+
+    // --- Icarus Bug Fix: Extract physical data slices ---
+    wire [7:0]  rs2_byte = rs2_val_i[7:0];
+    wire [15:0] rs2_hw   = rs2_val_i[15:0];
+
+    always_comb begin
+        // Default assignments to prevent inferred latches
+        wdata_o        = rs2_val_i;
+        raw_strobe     = 4'b0000;
+        raw_misaligned = 1'b0;
+
+        unique case (f3_i)
+            F3_SB: begin
+                wdata_o        = {4{rs2_byte}};
+                raw_strobe     = 4'b0001 << {adrs_1_i, adrs_0_i};
+                raw_misaligned = 1'b0;
+            end
+
+            F3_SH: begin
+                wdata_o        = {2{rs2_hw}};
+                raw_strobe     = adrs_1_i ? 4'b1100 : 4'b0011;
+                raw_misaligned = adrs_0_i;
+            end
+
+            F3_SW: begin
+                wdata_o        = rs2_val_i;
+                raw_strobe     = 4'b1111;
+                raw_misaligned = adrs_1_i | adrs_0_i;
+            end
+
+            default: begin
+                wdata_o        = rs2_val_i;
+                raw_strobe     = 4'b0000;
+                raw_misaligned = 1'b0;
+            end
+        endcase
+    end
+
+    // Gate both the exception flag and the memory strobe with mem_we_i
+    assign store_misaligned_o = mem_we_i & raw_misaligned;
+    assign strobe_o           = (mem_we_i & ~raw_misaligned) ? raw_strobe : 4'b0000;
+
+endmodule
+
+
