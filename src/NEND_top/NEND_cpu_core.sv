@@ -14,6 +14,7 @@ module NEND_cpu_core
     // Instruction Memory Interface (OUT to Wrapper)
     // =========================================================================
     output logic [31:0] pc_o,
+    output logic [31:0] pc_next_o,
     input  logic [31:0] instr_i,
 
     // =========================================================================
@@ -39,6 +40,7 @@ module NEND_cpu_core
     // =========================================================================
     logic [31:0] pc_curr, pc_next, pc_plus_4, normal_pc_next;
     assign pc_o = pc_curr;
+    assign pc_next_o = pc_next;
 
     // Decoded Instruction Fields
     opcode_e     op;

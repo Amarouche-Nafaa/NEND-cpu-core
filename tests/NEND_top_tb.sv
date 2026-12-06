@@ -8,7 +8,7 @@ module NEND_top_tb;
     // =========================================================================
     localparam int          IMEM_DEPTH  = 1024;
     localparam int          DMEM_DEPTH  = 1024;
-    localparam logic [31:0] RESET_ADDR  = 32'h0000_0000;
+    localparam logic [31:0] RESET_ADDR  = 32'h0000_0000; 
     localparam logic [31:0] RESET_MTVEC = 32'h0000_0000;
     localparam logic [31:0] HART_ID     = 32'h0000_0000;
 

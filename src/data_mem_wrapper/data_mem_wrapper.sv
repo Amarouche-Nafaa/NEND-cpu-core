@@ -3,9 +3,6 @@
 module data_mem_wrapper #(
     parameter int DEPTH = 1024
 )(
-    // =========================================================================
-    // CPU-Facing Interface
-    // =========================================================================
     input  logic        clk_i,
     input  logic [3:0]  we_i,
     input  logic [31:0] addr_i,
@@ -15,7 +12,6 @@ module data_mem_wrapper #(
 
 `ifdef USE_OPENRAM
 
-    // Physical Design: OpenRAM Instantiation
     logic csb0;
     logic web0;
 
@@ -32,9 +28,37 @@ module data_mem_wrapper #(
         .dout0  (rd_o)
     );
 
+`elsif FPGA_BRAM
+
+    localparam int ADDR_BITS = $clog2(DEPTH);
+    localparam logic [29:0] DEPTH_WORDS = DEPTH;
+    (* ram_style = "block" *) logic [31:0] bram [0:DEPTH-1];
+
+    logic [29:0] word_addr;
+    logic        in_range;
+
+    assign word_addr = addr_i[31:2];
+    assign in_range  = (word_addr < DEPTH_WORDS);
+
+    initial begin
+        for (int i = 0; i < DEPTH; i++) bram[i] = 32'h0000_0000;
+    end
+
+    // Byte-masked synchronous write + 1-cycle synchronous read on negedge clk_i
+    always_ff @(negedge clk_i) begin
+        if (in_range) begin
+            if (we_i[0]) bram[word_addr[ADDR_BITS-1:0]][7:0]   <= wd_i[7:0];
+            if (we_i[1]) bram[word_addr[ADDR_BITS-1:0]][15:8]  <= wd_i[15:8];
+            if (we_i[2]) bram[word_addr[ADDR_BITS-1:0]][23:16] <= wd_i[23:16];
+            if (we_i[3]) bram[word_addr[ADDR_BITS-1:0]][31:24] <= wd_i[31:24];
+            rd_o <= bram[word_addr[ADDR_BITS-1:0]];
+        end else begin
+            rd_o <= 32'h0000_0000;
+        end
+    end
+
 `else
 
-    // Simulation: Behavioral Model Instantiation
     data_mem_behavioral #(
         .DEPTH (DEPTH)
     ) u_behav_macro (

@@ -1,9 +1,30 @@
+# Keep prebuilt firmware HEX images, but ignore other generated build artefacts.
 build/*
 !build/.gitkeep
+!build/zybo/
+build/zybo/*
+!build/zybo/*.hex
+build/zybo/sim.hex
+
+# Simulation artefacts
 obj_dir/
 *.vvp
 *.vcd
 *.fst
+
+# Existing local notes / generated source index
 architecture.png
 mynotes.md
 src/modules.txt
+
+# Vivado project products and reports
+vivado/nend_zybo/
+*.jou
+*.log
+*.str
+*.wdb
+*.pb
+*.rpt
+*.bit
+*.ltx
+*.dcp
