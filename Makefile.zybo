@@ -1,0 +1,80 @@
+# Bare-metal application build and SoC simulation for the original Zybo Z-7010.
+APP ?= life
+CROSS ?= riscv64-unknown-elf-
+CC = $(CROSS)gcc
+OBJCOPY = $(CROSS)objcopy
+OBJDUMP = $(CROSS)objdump
+IVERILOG ?= iverilog
+VVP ?= vvp
+PYTHON ?= python3
+
+APPS := life weighted_min pid_controller
+ifeq ($(filter $(APP),$(APPS)),)
+$(error APP must be one of: $(APPS))
+endif
+
+OUT := build/zybo
+ARCH := -march=rv32i_zicsr -mabi=ilp32
+CFLAGS := $(ARCH) -Os -Wall -Wextra -ffreestanding -fno-builtin -nostdlib \
+          -ffunction-sections -fdata-sections -fno-common -Isw/zybo
+LDFLAGS := $(ARCH) -nostdlib -T sw/zybo/link_8k.ld -Wl,--gc-sections
+
+CORE_RTL := \
+    src/cpu_sv_package.sv \
+    src/alu.sv src/alu_in_muxes.sv src/bcu.sv src/ctrl.sv src/decoder.sv \
+    src/csr_file.sv src/trap_ctrl.sv src/lau.sv src/next_pc_logic.sv \
+    src/pc_plus_4.sv src/pc_reg.sv src/reg_file.sv src/rf_wb_mux.sv src/sau.sv \
+    src/NEND_top/NEND_cpu_core.sv
+FPGA_RTL := src/fpga/vga_timing.sv src/fpga/nend_zybo_soc.sv
+
+ifeq ($(APP),life)
+EXPECT_MODE := 0
+else ifeq ($(APP),weighted_min)
+EXPECT_MODE := 1
+else
+EXPECT_MODE := 2
+endif
+
+.PHONY: all clean sim help
+all: $(OUT)/$(APP).hex $(OUT)/$(APP).dump
+
+help:
+	@echo "Build: make -f Makefile.zybo APP=life|weighted_min|pid_controller"
+	@echo "Sim:   make -f Makefile.zybo sim APP=life|weighted_min|pid_controller"
+	@echo "Vivado: vivado -mode batch -source vivado/create_zybo_project.tcl -tclargs $(APP)"
+
+$(OUT):
+	@mkdir -p $(OUT)
+
+$(OUT)/crt0.o: sw/zybo/crt0.S | $(OUT)
+	$(CC) $(ARCH) -c $< -o $@
+
+$(OUT)/rv32i_runtime.o: sw/zybo/rv32i_runtime.S | $(OUT)
+	$(CC) $(ARCH) -c $< -o $@
+
+$(OUT)/$(APP).o: sw/apps/$(APP).c sw/zybo/zybo.h | $(OUT)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(OUT)/$(APP).elf: $(OUT)/crt0.o $(OUT)/rv32i_runtime.o $(OUT)/$(APP).o sw/zybo/link_8k.ld
+	$(CC) $(LDFLAGS) $(OUT)/crt0.o $(OUT)/rv32i_runtime.o $(OUT)/$(APP).o \
+	    -Wl,-Map,$(OUT)/$(APP).map -o $@
+
+$(OUT)/$(APP).bin: $(OUT)/$(APP).elf
+	$(OBJCOPY) -O binary $< $@
+
+$(OUT)/$(APP).hex: $(OUT)/$(APP).bin tools/bin_to_hex.py
+	$(PYTHON) tools/bin_to_hex.py $< $@
+
+$(OUT)/$(APP).dump: $(OUT)/$(APP).elf
+	$(OBJDUMP) -d -M numeric,no-aliases $< > $@
+
+# A board-level SoC testbench. The testbench runs at the same 25 MHz rate as
+# the FPGA system clock and uses a short debounce interval for simulation.
+sim: $(OUT)/$(APP).hex
+	$(PYTHON) -c "from pathlib import Path; Path('$(OUT)/sim.hex').write_bytes(Path('$(OUT)/$(APP).hex').read_bytes())"
+	$(IVERILOG) -g2012 -Wall -s nend_zybo_soc_tb -Pnend_zybo_soc_tb.EXPECT_MODE=$(EXPECT_MODE) \
+	    -o $(OUT)/nend_zybo_soc_tb.vvp $(CORE_RTL) $(FPGA_RTL) tests/nend_zybo_soc_tb.sv
+	$(VVP) $(OUT)/nend_zybo_soc_tb.vvp
+
+clean:
+	rm -rf $(OUT)

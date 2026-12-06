@@ -17,6 +17,7 @@ module NEND_top #(
 );
 
     logic [31:0] core_pc_to_imem;
+    logic [31:0] core_pc_next_to_imem;
     logic [31:0] imem_instr_to_core;
 
     logic        core_dmem_re; // Ready for future MMIO address decoder
@@ -33,6 +34,7 @@ module NEND_top #(
         .clk_i        (clk_i),
         .rst_ni       (rst_ni),
         .pc_o         (core_pc_to_imem),
+        .pc_next_o    (core_pc_next_to_imem),
         .instr_i      (imem_instr_to_core),
         .dmem_re_o    (core_dmem_re),
         .dmem_we_o    (core_dmem_we),
@@ -49,9 +51,11 @@ module NEND_top #(
         .DEPTH     (IMEM_DEPTH),
         .INIT_FILE (INIT_FILE)
     ) u_instr_mem (
-        .clk_i   (clk_i),
-        .pc_i    (core_pc_to_imem),
-        .instr_o (imem_instr_to_core)
+        .clk_i     (clk_i),
+        .rst_ni    (rst_ni),
+        .pc_i      (core_pc_to_imem),
+        .pc_next_i (core_pc_next_to_imem),
+        .instr_o   (imem_instr_to_core)
     );
 
     data_mem_wrapper #(
